@@ -51,7 +51,6 @@ EMD on TriState-Bench, from Tables 3 and 9 of the manuscript. Exact match (EM) i
 | Llama-3-8B-Instruct | 55.00 | 40.33 | 94.67 | 47.67 |
 | Mistral-7B-Instruct | 46.67 | 40.33 | 99.00 | 43.50 |
 | Gemma-2-9B-Instruct | 55.33 | 32.67 | 98.33 | 44.00 |
-| **Mean** | **50.39** | **52.83** | **98.67** | **51.61** |
 
 <a id="installation"></a>
 
