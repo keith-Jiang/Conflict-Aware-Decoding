@@ -35,6 +35,7 @@ MODEL_TYPES = tuple(conf.model_type for conf in MODEL_CONFIG_CLASSES)
 
 hf_token = os.getenv('HF_TOKEN', None)
 
+
 def get_jsd(p, q):
     p = F.softmax(p, dim=-1)
     q = F.softmax(q, dim=-1)
@@ -98,6 +99,19 @@ def decode(args, batch_input_ids, dec_depth, model, tokenizer):
     history_decode_ids = None
 
     past_key_values = None # necessary for causal models
+    attention_mask = None
+    is_gemma2 = getattr(model.config, "model_type", None) == "gemma2"
+    if args.model_category == 'causal' and is_gemma2:
+        from transformers.cache_utils import HybridCache
+
+        attention_mask = torch.ones_like(unit_context_input_ids)
+        past_key_values = HybridCache(
+            model.config,
+            max_batch_size=batch_size,
+            max_cache_len=args.context_size + dec_depth * unit_seq_len,
+            device=batch_input_ids.device,
+            dtype=model.dtype,
+        )
     if args.model_category == 'seq2seq':
         model_kwargs = model._prepare_encoder_decoder_kwargs_for_generation(
             batch_input_ids[:, :args.context_size].clone(), dict(), None
@@ -112,11 +126,24 @@ def decode(args, batch_input_ids, dec_depth, model, tokenizer):
 
     for _i in range(dec_depth):
         if args.model_category == 'causal':
-            if past_key_values is not None:
+            if past_key_values is not None and (not is_gemma2 or _i > 0):
                 _input_ids = unit_context_input_ids[:, -1:]
             else:
                 _input_ids = unit_context_input_ids
-            outputs = model(input_ids=_input_ids, past_key_values=past_key_values, output_hidden_states=False)
+            model_inputs = {
+                "input_ids": _input_ids,
+                "past_key_values": past_key_values,
+                "output_hidden_states": False,
+            }
+            if is_gemma2:
+                model_inputs["attention_mask"] = attention_mask
+                model_inputs["cache_position"] = (
+                    torch.arange(args.context_size, device=batch_input_ids.device)
+                    if _i == 0
+                    else torch.tensor([args.context_size + _i - 1], device=batch_input_ids.device)
+                )
+                model_inputs["use_cache"] = True
+            outputs = model(**model_inputs)
         elif args.model_category == 'seq2seq':
             model_inputs = model.prepare_inputs_for_generation(history_decode_ids, **model_kwargs) # this incorporates past_key_values
             outputs = model(**model_inputs, output_hidden_states=False)
@@ -158,6 +185,8 @@ def decode(args, batch_input_ids, dec_depth, model, tokenizer):
 
         if args.model_category == 'causal':
             unit_context_input_ids = torch.cat((unit_context_input_ids, real_token_ids_list), dim=1) # not really necessary but keeping
+            if is_gemma2:
+                attention_mask = torch.cat((attention_mask, torch.ones_like(real_token_ids_list)), dim=1)
 
         if history_decode_ids is None:
             history_decode_ids = real_token_ids_list
@@ -321,6 +350,12 @@ def main():
             proc_line = line.strip()
             if proc_line:
                 fin_data.append(json.loads(proc_line))
+    # Keep both ranks on the same ordered pairs, even if just one prompt is too long.
+    if "CAD_INPUT_IDS" in os.environ:
+        selected = json.loads(os.environ["CAD_INPUT_IDS"])
+        rows = {(r["input_index"], r["assigned_process"]): r for r in fin_data}
+        fin_data = [rows[i, rank] for i in selected for rank in (0, 1)]
+        del rows
     rank2model = dict()
     for _fd in fin_data:
         model_name = _fd.get('assigned_model', args.model_name_or_path)
@@ -464,7 +499,8 @@ def main():
                     from_tf=bool(".ckpt" in args.model_name_or_path),
                     config=config,
                     ignore_mismatched_sizes=False,
-                    torch_dtype=torch.float16, 
+                    torch_dtype=torch.float16,
+                    attn_implementation=os.environ.get("ATTN_IMPL", "eager" if "gemma" in args.model_name_or_path.lower() else "sdpa"),
                 )
                 model = model.to(accelerator.device)
             elif args.big_model_inference == 'yes' and 'opt' in args.model_name_or_path.lower():
@@ -540,12 +576,12 @@ def main():
                 raise ValueError("check args.big_model_inference")
 
             args.model_category = 'causal'
-        model.forward = torch.cuda.amp.autocast(dtype=torch.float16)(model.forward) # referred to https://github.com/huggingface/accelerate/blob/38fd30e764ea87ef86e7d69fcba559c3605925b1/src/accelerate/accelerator.py#L1138
+        model.forward = torch.cuda.amp.autocast(dtype=torch.float16)(model.forward)
         model.forward = accelerate.utils.convert_outputs_to_fp32(model.forward)
     else:
         raise ValueError("specify --init_blank_language_model")
 
-    model.resize_token_embeddings(len(tokenizer))
+    model.resize_token_embeddings(len(tokenizer), mean_resizing=False)
 
     logger.info(f"model size: {sum(p.numel() for p in model.parameters())}")
     vocab_size = model.get_input_embeddings().weight.size(0)
@@ -585,7 +621,11 @@ def main():
                 assert ctx_field_name in _fd
                 assert args.per_device_eval_batch_size == 1
 
-                input_ids = torch.LongTensor(tokenizer.encode(_fd[ctx_field_name], add_special_tokens=True)).unsqueeze(0).to(args.accelerator.device)
+                prompt_text = _fd[ctx_field_name]
+                encode_kwargs = {"add_special_tokens": True}
+                input_ids = torch.LongTensor(
+                    tokenizer.encode(prompt_text, **encode_kwargs)
+                ).unsqueeze(0).to(args.accelerator.device)
                 args.context_size = input_ids.size(1)
                 args.decode_truncate_len = args.orig_decode_truncate_len - args.context_size # Han: this compensates for the unknown input context size
 
@@ -595,6 +635,8 @@ def main():
                     args.filter_top_p_prior = _fd['filter_p_prior']
 
                 if args.decode_truncate_len < 0:
+                    if "CAD_INPUT_IDS" in os.environ:
+                        raise ValueError("Selected prompt exceeds the shared context limit")
                     continue # skipping very long examples
                 logger.info(f"idx: {_fd['input_index']}")
 

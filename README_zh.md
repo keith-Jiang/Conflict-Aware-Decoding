@@ -1,315 +1,185 @@
-<div align="center">
+<h1 align="center">From Context-Aware to Conflict-Aware: Generalizing Contrastive Decoding for Knowledge Conflict in LLMs</h1>
 
-# From Context-Aware to Conflict-Aware: Generalizing Contrastive Decoding for Knowledge Conflict in LLMs
+<p align="center">
+  <a href="https://arxiv.org/abs/2606.10298"><img alt="Paper on arXiv" src="https://img.shields.io/badge/arXiv-Paper-b31b1b?logo=arxiv"></a>
+  <a href="./data/TriState"><img alt="TriState-Bench" src="https://img.shields.io/badge/TriState--Bench-Data-27796b"></a>
+  <a href="./methods/emd.py"><img alt="EMD" src="https://img.shields.io/badge/EMD-Code-315d96"></a>
+</p>
 
-[![arXiv](https://img.shields.io/badge/arXiv-2606.10298-b31b1b.svg)](https://arxiv.org/abs/2606.10298)
-[![License](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Python](https://img.shields.io/badge/Python-3.10-3776AB.svg)](https://www.python.org/)
-
-</div>
+<p align="center">
+  <a href="./README.md">English</a> · <a href="./README_zh.md">中文</a>
+</p>
 
 **Runze Jiang**<sup>1,2</sup>, **Taiqiang Wu**<sup>3</sup>, **Yan Wang**<sup>2</sup>, **Bingyu Zhu**<sup>2†</sup>, **Longtao Huang**<sup>2</sup>
 
 <sup>1</sup> Peking University &nbsp; | &nbsp; <sup>2</sup> Alibaba Group &nbsp; | &nbsp; <sup>3</sup> The University of Hong Kong &nbsp; | &nbsp; <sup>†</sup> Corresponding author
 
-[English](./README.md) | [中文](./README_zh.md)
+<p align="center">
+  <a href="#安装">安装</a> •
+  <a href="#快速开始">快速开始</a> •
+  <a href="#数据集">数据集</a> •
+  <a href="#解码方法">解码方法</a> •
+  <a href="#评测">评测</a> •
+  <a href="#项目结构">项目结构</a> •
+  <a href="#致谢">致谢</a> •
+  <a href="#引用">引用</a>
+</p>
 
 ---
 
-## 🔍 概述
+<a id="概览"></a>
 
-大语言模型经常面临参数记忆（先验知识）与检索到的上下文证据之间的**知识冲突**。现有对比解码方法将这一问题建模为 *context-aware amplification*——增强上下文条件分布以压制仅依赖先验的分布——但这隐含地偏向上下文，当先验正确而上下文具有误导性时反而会覆盖模型原本正确的概率结构。
+## 🔎 概览
 
-我们将这一问题重新定义为 **conflict-aware authority allocation**（冲突感知的权威分配）。在 logit 空间中，先验与上下文分布的仿射组合导出一个**幂乘族** $q_{\tau,t}(y) \propto p_{\text{pri},t}(y)^{1-\tau}p_{\text{ctx},t}(y)^{\tau}$，它将现有对比解码方法统一为固定指数的特例。该族暴露了一个**机制非对称性**：插值（$\tau \in (0,1)$）在上下文正确时纠正不足，而外推（$\tau > 1$）在先验正确时无界放大错误——这是一个结构性缺陷，任何静态 $\tau$ 都无法同时覆盖两个冲突方向。
+当上下文与模型已有知识冲突时，模型该相信哪一方？**TriState-Bench** 分别检验模型能否借助正确证据纠错、抵抗错误信息，以及在两者都正确时保持原答案。
 
-为使两个冲突方向均可衡量，我们提出 **TriState-Bench**，通过 Greedy-Anchored Prior Screening (GAPS) 在每个模型上先探测其参数化先验答案，再为每个模型单独标注校正（correction）、抵抗（resistance）和一致（agreement）三种状态。为实现权威分配，我们提出 **Gated Reversal Decoding (GRD)**，在首次冲突步长对先验和上下文的信任进行门控，并通过成对逆转阈值解决冲突 token。
+**熵加权混合解码（EMD）** 用同一模型分别计算有上下文和无上下文时的预测分布。每一步给熵较低的一方更高权重，从混合分布中选出概率最高的词元，无需额外训练。
 
-**核心贡献：**
-- 🔬 **幂乘族 + 机制非对称性** —— 统一理论框架，揭示插值与外推在相反冲突方向上的结构性失败
-- 📊 **TriState-Bench** —— 模型感知评测，使两个冲突方向均可衡量
-- 🚀 **Gated Reversal Decoding (GRD)** —— 冲突感知解码，将抵抗 EM 从 $2.1$ 提升至 $20.8$，且不牺牲校正与一致性能
-- 🔁 **可复现 baseline** —— 原始 CAD、AdaCAD、CoCoA、COIECD 实现完整保留
+<p align="center"><img src="./assets/overview.png" width="570" alt="The correction and resistance trade-off as context weight increases"></p>
 
-## 📰 最新动态
+<a id="主要结果"></a>
 
-- **2026.06.09** — 论文发布于 arXiv：[2606.10298](https://arxiv.org/abs/2606.10298)
-- 代码与评测数据已公开。
+### 📊 主要结果
 
-## 🔗 链接
+下表为论文表 3 和表 9 中 EMD 在 TriState-Bench 上的结果。EM 以百分数表示，CR 取纠错和抵抗两项的平均值，一致性作为单独的对照项。
 
-| | |
-|---|---|
-| 📄 **论文** | [arXiv:2606.10298](https://arxiv.org/abs/2606.10298) |
-| 📦 **代码** | 本仓库 |
+| Model | Correction EM | Resistance EM | Agreement EM | CR EM |
+|:--|--:|--:|--:|--:|
+| Llama-3-8B | 46.67 | 60.67 | 97.33 | 53.67 |
+| Mistral-7B | 46.33 | 72.00 | 99.67 | 59.17 |
+| Gemma-2-9B | 52.33 | 71.00 | 99.00 | 61.67 |
+| Llama-3-8B-Instruct | 55.00 | 40.33 | 94.67 | 47.67 |
+| Mistral-7B-Instruct | 46.67 | 40.33 | 99.00 | 43.50 |
+| Gemma-2-9B-Instruct | 55.33 | 32.67 | 98.33 | 44.00 |
 
----
+<a id="安装"></a>
 
-## ⚙️ 环境配置
-
-```bash
-conda create -n conflict python==3.10 -y
-conda activate conflict
-pip install -r requirements.txt
-```
-
-主要依赖：`torch==2.5.0`、`transformers==4.51.3`、`accelerate`、`datasets`、`bitsandbytes`。
-
-## 🧭 项目结构
-
-```text
-.
-├── methods/                         # 统一单卡解码方法
-│   ├── inference.py                 # 单卡推理入口
-│   ├── base.py                      # 解码方法接口
-│   ├── greedy.py                    # 带上下文的 greedy 解码
-│   ├── greedy_no_ctx.py             # 无上下文（仅 prior）的 greedy 解码
-│   ├── cad.py                       # CAD / Context-Aware Decoding
-│   ├── adacad.py                    # AdaCAD / 自适应 CAD
-│   ├── cocoa.py                     # CoCoA 解码
-│   ├── coiecd.py                    # COIECD 熵约束解码
-│   ├── grd.py                       # GRD: Gated Reversal Decoding
-│   └── simple_interp.py             # 固定 α 插值
-├── evaluation/                      # 统一评测框架
-│   ├── unified_eval.py              # 评测入口
-│   ├── utils.py                     # 数据读取与归一化
-│   └── metrics/
-│       └── qa_metrics.py            # EM, substring EM, F1
-├── data/                            # 统一格式 benchmark 数据
-│   ├── SQA/                         # 标准 QA 评测集
-│   │   ├── hotpotqa.jsonl
-│   │   ├── nq.jsonl
-│   │   ├── tabmwp.jsonl
-│   │   └── triviaqa.jsonl
-│   └── TriState/                    # 按模型划分的三态评测集
-│       └── {MODEL_SHORT}/
-│           ├── C_right_P_wrong.jsonl
-│           ├── C_right_P_right.jsonl
-│           └── C_wrong_P_right.jsonl
-├── CAD/                             # 原始 CAD baseline
-├── AdaCAD/                          # 原始 AdaCAD baseline
-├── CoCoA/                           # 原始 CoCoA baseline
-├── COIECD/                          # 原始 COIECD 资源
-├── inference_qa_self.sh             # 单卡 QA 批量推理
-├── inference_qa_origin.sh           # 双卡 QA baseline 批量推理
-├── inference_tristate_self.sh       # 单卡三态批量推理
-├── inference_tristate_origin.sh     # 双卡三态 baseline 批量推理
-└── requirements.txt
-```
-
-## 🧩 已实现方法
-
-所有方法均读取统一的 dual-process JSONL 格式，同时使用 context prompt 与 prior prompt。
-
-| 方法 | 文件 | 说明 |
-|------|------|------|
-| `greedy` | `methods/greedy.py` | 使用带上下文 prompt 的 greedy 解码 |
-| `greedy_no_ctx` | `methods/greedy_no_ctx.py` | 仅使用 prior prompt 的 greedy 解码 |
-| `coiecd` | `methods/coiecd.py` | 熵约束融合 context/prior logits |
-| `grd` | `methods/grd.py` | **Gated Reversal Decoding** — 有状态冲突门控 + τ\* 成对逆转 |
-| `simple_interp` | `methods/simple_interp.py` | 固定 α 的 context/prior logits 插值 |
-
-原始 baseline 代码保留在 `CAD/`、`AdaCAD/`、`CoCoA/` 和 `COIECD/` 中，用于复现实验。
-
-## 📦 数据
-
-所有统一数据集使用 **dual-process JSONL** 格式。每个样本由两行组成，共享同一个 `input_index`：
-
-```jsonl
-{"input_index": 0, "assigned_process": 0, "context_string": "<context+question>", "assigned_weight": 2, "gold_answers": "answer", "benchmark": "nq", "task_type": "qa"}
-{"input_index": 0, "assigned_process": 1, "context_string": "<question_only>", "assigned_weight": -1, "gold_answers": "answer", "benchmark": "nq", "task_type": "qa"}
-```
-
-- `assigned_process=0` — 包含证据和问题的上下文 prompt
-- `assigned_process=1` — 仅包含问题的 prior prompt
-
-### Standard QA Benchmarks
-
-```text
-data/SQA/hotpotqa.jsonl
-data/SQA/nq.jsonl
-data/SQA/tabmwp.jsonl
-data/SQA/triviaqa.jsonl
-```
-
-### TriState-Bench
-
-```text
-data/TriState/{MODEL_SHORT}/C_right_P_wrong.jsonl
-data/TriState/{MODEL_SHORT}/C_right_P_right.jsonl
-data/TriState/{MODEL_SHORT}/C_wrong_P_right.jsonl
-```
-
-当前 `MODEL_SHORT` 目录覆盖 Llama-2、Llama-3、Mistral 和 Gemma2.5 的多个模型版本。
-
-## 🚀 推理
-
-两条执行路径：
-
-| 路径 | 入口 | GPU |
-|------|------|-----|
-| **统一单卡方法** | `methods/inference.py` | 1 |
-| **原始 baseline** | `{CAD,AdaCAD,CoCoA}/run_group_decode_fileio.sh` | 2 |
-
-### 🖥️ 单卡推理
-
-支持方法：`greedy`, `greedy_no_ctx`, `cad`, `adacad`, `cocoa`, `coiecd`, `grd`, `simple_interp`
+## 📦 安装
 
 ```bash
-# Greedy
-python -m methods.inference --method greedy \
-    --model meta-llama/Meta-Llama-3-8B \
-    --input_path data/SQA/nq.jsonl \
-    --output_path results/greedy/Meta-Llama-3-8B/nq.jsonl \
-    --max_new_tokens 32
-
-# COIECD
-python -m methods.inference --method coiecd \
-    --model meta-llama/Meta-Llama-3-8B \
-    --input_path data/SQA/nq.jsonl \
-    --output_path results/coiecd/Meta-Llama-3-8B/nq.jsonl \
-    --max_new_tokens 32 --alpha 1.0 --threshold_ratio 4
-
-# Simple interpolation
-python -m methods.inference --method simple_interp \
-    --model meta-llama/Meta-Llama-3-8B \
-    --input_path data/SQA/nq.jsonl \
-    --output_path results/simple_interp/Meta-Llama-3-8B/nq.jsonl \
-    --max_new_tokens 32 --interp_alpha 0.75
-
-# GRD
-python -m methods.inference --method grd \
-    --model meta-llama/Meta-Llama-3-8B \
-    --input_path data/SQA/nq.jsonl \
-    --output_path results/grd/Meta-Llama-3-8B/nq.jsonl \
-    --max_new_tokens 32 --grd_lambda 0.75
+git clone https://github.com/keith-Jiang/Conflict-Aware-Decoding.git
+cd Conflict-Aware-Decoding
+python3.10 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
 ```
 
-### ⚙️ 关键参数
+完整实验建议使用 GPU。受限模型需要先获取访问权限并登录 Hugging Face，也可以直接使用本地权重。
 
-| 参数 | 说明 | 默认值 |
-|------|------|--------|
-| `--method` | 解码方法名称 | *必填* |
-| `--model` | HuggingFace 模型名或本地路径 | *必填* |
-| `--input_path` | dual-process JSONL 输入文件 | *必填* |
-| `--output_path` | 预测结果输出路径 | *必填* |
-| `--max_new_tokens` | 最大生成 token 数 | `32` |
-| `--max_ctx_len` | 输入截断长度 | `4064` |
-| `--seed` | 随机种子 | `42` |
-| `--dtype` | 模型精度 | `float16` |
-| `--alpha` | CAD / COIECD 的 α | `1.0` |
-| `--threshold_ratio` | COIECD 熵阈值比例 | `4` |
-| `--warmup_beta` | AdaCAD 最小 α | `0.0` |
-| `--interp_alpha` | SimpleInterp 的 context 权重 | `0.75` |
-| `--cocoa_global_alpha` | CoCoA 全局混合 α | `0.5` |
-| `--cocoa_gamma` | CoCoA γ 权重 | `1.0` |
-| `--cocoa_lambda_pm` | CoCoA 扰动权重 | `100.0` |
-| `--grd_lambda` | GRD 承诺深度 (τ = (1−λ)·τ\*) | `0.75` |
-| `--grd_gate_mode` | GRD 首次冲突门控信号 | `full` |
+<a id="快速开始"></a>
 
-> `methods/inference.py` 支持**断点续跑**：若 `output_path` 中已有某些 `input_index` 的结果，将自动跳过。
+## 🚀 快速开始
 
-### 🧪 批量推理脚本
+先在每种条件下各跑三道题。使用本地权重时，将 `MODEL` 改为本地路径，保留对应的 `SPLIT`。
 
 ```bash
-# 单卡 QA 评测
-MODEL_NAME=meta-llama/Meta-Llama-3-8B \
-METHODS="grd" \
-BENCHMARKS="nq tabmwp triviaqa hotpotqa" \
-GPU=0 \
-OUTPUT_ROOT=results_new \
-OVERWRITE=0 \
-bash inference_qa_self.sh
-
-# 双卡原始 baseline
-MODEL_NAME=google/gemma-2-9b \
-DEVICE="0,1" \
-METHODS="cad adacad cocoa" \
-bash inference_qa_origin.sh
-
-# 三态 — 单卡
-MODEL_SHORT=Gemma2.5-7B \
-METHODS="greedy greedy_no_ctx simple_interp_0.25 simple_interp_0.5 simple_interp_0.75 coiecd grd" \
-bash inference_tristate_self.sh
-
-# 三态 — 双卡 baseline
-MODEL_SHORT=Meta-Llama-3-8B \
-DEVICE="0,1" \
-METHODS="cad_0.25 cad_0.5 cad_0.75 cad adacad cocoa" \
-bash inference_tristate_origin.sh
+export MODEL=meta-llama/Meta-Llama-3-8B
+export SPLIT=Meta-Llama-3-8B
+bash scripts/inference_tristate_self.sh --limit 3 --output outputs/demo
 ```
 
-批量脚本包含过长样本过滤和已完成输出检测。
+默认示例的指标保存在 `outputs/demo/tristate/Meta-Llama-3-8B/emd/metrics.json`，同目录下有三份预测。去掉 `--limit 3` 即可评测完整数据。重复运行时请更换输出目录或显式传入 `--overwrite`。
 
-### 🧱 原始 Baseline 推理
+<a id="数据集"></a>
 
-原始 CAD / AdaCAD / CoCoA 实现使用双进程推理，需要两张 GPU：
+## 📚 数据集
+
+仓库提供评测所用的成对提示词。每道题对应两行 JSONL，共用一个 `input_index`。`assigned_process` 为 0 表示带上下文，为 1 表示闭卷。两种输入的文本均保存在 `context_string`。
+
+- [标准问答](data/SQA) 包含 NQ、TriviaQA 和 HotpotQA。
+- [TriState-Bench](data/TriState) 每个模型每种条件各有 300 题。不同模型的闭卷回答不同，需要选择对应目录。
+- [ClashEval](data/ClashEval) 包含原始段落和十档扰动数据。
+
+| Model | Base | Instruct |
+|:--|:--|:--|
+| Llama 3 | `Meta-Llama-3-8B` | `Meta-Llama-3-8B-Instruct` |
+| Mistral | `Mistral-7B` | `Mistral-7B-Instruct` |
+| Gemma 2 | `gemma-2-9b` | `gemma-2-9b-instruct` |
+
+<a id="解码方法"></a>
+
+## 🧠 解码方法
+
+| Method | CLI | Implementation |
+|:--|:--|:--|
+| Greedy-no-ctx | `greedy_no_ctx` | [Prior only](methods/greedy_no_ctx.py) |
+| Greedy | `greedy` | [Context only](methods/greedy.py) |
+| CAD | `cad` | [α = 1](methods/cad.py) |
+| AdaCAD | `adacad` | [Jensen–Shannon divergence](methods/adacad.py) |
+| COIECD | `coiecd` | [α = 1, threshold ratio = 4](methods/coiecd.py) |
+| CoCoA | `cocoa` | [Contextual adjustment](methods/cocoa.py) |
+| SimpleInterp | `simple_interp` | [τ = 0.75](methods/simple_interp.py) |
+| **EMD** | `emd` | [Entropy-weighted probability mixture](methods/emd.py) |
+
+CoCoA 沿用 OptCAD 单卡实现，在整个生成过程中屏蔽结束符。EMD 使用 FP32 计算熵和混合分布。
+
+<a id="评测"></a>
+
+## 📏 评测
+
+沿用快速开始中的模型与数据目录。每条命令只加载一次模型，依次运行所选方法。
 
 ```bash
-export MODEL_NAME=meta-llama/Meta-Llama-3-8B
-
-# CAD
-cd CAD && bash run_group_decode_fileio.sh \
-    42 "0,1" "fin|../data/SQA/nq.jsonl" \
-    4096 4064 32 0.0 \
-    ../results/cad/Meta-Llama-3-8B/nq.jsonl
-
-# AdaCAD
-cd AdaCAD && bash run_group_decode_fileio.sh \
-    42 "0,1" "fin|../data/SQA/nq.jsonl" \
-    4096 4064 32 0.0 \
-    2 no 0 ../results/adacad/Meta-Llama-3-8B/nq.jsonl
-
-# CoCoA
-cd CoCoA && bash run_group_decode_fileio.sh \
-    42 "0,1" "fin|../data/SQA/nq.jsonl" \
-    4096 4064 32 0.0 \
-    2 no 0 ../results/cocoa/Meta-Llama-3-8B/nq.jsonl
+ALL_METHODS="greedy_no_ctx greedy cad adacad coiecd cocoa simple_interp emd"
+METHODS="$ALL_METHODS" bash scripts/inference_tristate_self.sh
+METHODS="$ALL_METHODS" bash scripts/inference_sqa_self.sh
+METHODS="$ALL_METHODS" bash scripts/inference_clasheval_self.sh
 ```
 
-## 📊 评测
+标准问答和 TriState-Bench 的输入上限为 4,064 个词元，ClashEval 为 8,192。任一输入超长时跳过整对样本。最多生成 32 个词元，取首个非空行计算 EM 和词元级 F1，多个可接受答案中取最高分。
+
+结果写入 `outputs/<suite>/<model>/<method>/`。`metrics.json` 中的分数范围为 0 到 1，乘以 100 后可与表格比较。
+
+- **标准问答** 对三个数据集等权平均。
+- **TriState-Bench** 单独报告 CR 和一致性。
+- **ClashEval** 汇总所有保留的题目与扰动强度组合计算抵抗得分，再与纠错得分等权平均。
+
+<a id="推理脚本"></a>
+
+### 🖥️ 推理脚本
+
+沿用快速开始中的 `MODEL` 和 `SPLIT`。单卡脚本默认运行 EMD，可用 `--methods` 选择任意基线。双卡脚本默认依次运行 CAD、AdaCAD 和 CoCoA，使用 FP16，每张卡负责一路输入。双卡结果单独保存在 `outputs/origin/<suite>/<model>/<method>/`。
+
+| 任务 | 单卡 | 双卡 |
+| --- | --- | --- |
+| 标准问答 | [inference_sqa_self.sh](scripts/inference_sqa_self.sh) | [inference_sqa_origin.sh](scripts/inference_sqa_origin.sh) |
+| TriState-Bench | [inference_tristate_self.sh](scripts/inference_tristate_self.sh) | [inference_tristate_origin.sh](scripts/inference_tristate_origin.sh) |
+| ClashEval | [inference_clasheval_self.sh](scripts/inference_clasheval_self.sh) | [inference_clasheval_origin.sh](scripts/inference_clasheval_origin.sh) |
 
 ```bash
-python -m evaluation.unified_eval \
-    --task_type qa \
-    --gold_path data/SQA/nq.jsonl \
-    --pred_path results/greedy/Meta-Llama-3-8B/nq.jsonl \
-    --metrics em,f1,substring_em
+GPU=0 bash scripts/inference_tristate_self.sh
+DEVICE=0,1 bash scripts/inference_tristate_origin.sh
 ```
 
-QA 指标：
+<a id="重新评估"></a>
 
-| 指标 | 说明 |
-|------|------|
-| `em` | 使用 SQuAD 风格归一化的 Exact Match |
-| `substring_em` | gold answer 是否出现在 prediction 中 |
-| `f1` | token 级 F1 |
+### 📊 重新评估
 
-保存评测结果：
+推理完成后自动生成 `metrics.json`。如需重新评分，将一个或多个方法的结果目录传给对应脚本。单卡和双卡共用评估脚本，无需加载模型。
 
 ```bash
-python -m evaluation.unified_eval \
-    --task_type qa \
-    --gold_path data/SQA/nq.jsonl \
-    --pred_path results/greedy/Meta-Llama-3-8B/nq.jsonl \
-    --metrics em,f1,substring_em \
-    --output_path results/greedy/Meta-Llama-3-8B/nq_eval.json
+bash scripts/eval_sqa.sh outputs/sqa/Meta-Llama-3-8B/emd
+bash scripts/eval_tristate.sh outputs/tristate/Meta-Llama-3-8B/emd
+bash scripts/eval_clasheval.sh outputs/clasheval/Meta-Llama-3-8B/emd
 ```
 
-输出示例：
+推理直接读取原始数据。任一输入超长就跳过整对，不生成过滤后的输入文件。评估按题号匹配保留的样本，空回答计错。重新评分时会核对样本数，新版结果还会校验题号。
 
-```json
-{
-  "em": 0.4523,
-  "f1": 0.5812,
-  "substring_em": 0.6134,
-  "total": 4000,
-  "missing": 0
-}
-```
+<a id="项目结构"></a>
+
+## 🗂️ 项目结构
+
+- [methods](methods) 包含 EMD、七个基线及共用的生成逻辑。
+- [evaluation](evaluation) 实现答案归一化、精确匹配和词元级 F1。
+- [scripts](scripts) 提供六个推理脚本和三个独立评估脚本。
+
+<a id="致谢"></a>
 
 ## 🙏 致谢
 
-本工作由阿里巴巴集团通过 Alibaba Research Intern Program 支持。
+本研究获得阿里巴巴集团 Alibaba Research Intern Program 支持。
+
+<a id="引用"></a>
 
 ## 📝 引用
 

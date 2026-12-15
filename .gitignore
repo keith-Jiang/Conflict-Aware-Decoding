@@ -1,1 +1,10 @@
 .claude
+.env
+.venv/
+.cache/
+__pycache__/
+*.py[cod]
+*.partial
+.DS_Store
+outputs/
+results/

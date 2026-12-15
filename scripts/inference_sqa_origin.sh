@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$ROOT"
+if [[ -z "${PYTHON:-}" && -x .venv/bin/python ]]; then PYTHON="$ROOT/.venv/bin/python"; fi
+args=(--suite sqa --backend origin)
+model=${MODEL_PATH:-${MODEL:-${MODEL_NAME:-}}}
+if [[ -n "$model" ]]; then args+=(--model "$model"); fi
+args+=(--gpus "${DEVICE:-${GPU:-${CUDA_VISIBLE_DEVICES:-0,1}}}")
+if [[ -n "${METHODS:-}" ]]; then
+    read -r -a methods <<< "$METHODS"
+    args+=(--methods "${methods[@]}")
+fi
+if [[ -n "${OUTPUT_ROOT:-}" ]]; then args+=(--output "$OUTPUT_ROOT"); fi
+if [[ "${OVERWRITE:-0}" == 1 ]]; then args+=(--overwrite); fi
+args+=(--limit "${MAX_SAMPLES:-0}" --max_new_tokens "${MAX_TOKENS:-32}")
+exec "${PYTHON:-python}" -m methods.batch "${args[@]}" "$@"

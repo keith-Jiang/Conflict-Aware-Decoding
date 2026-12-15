@@ -12,7 +12,7 @@ from methods.base import DecodingMethod
 class CADDecoding(DecodingMethod):
     name = "cad"
 
-    def __init__(self, alpha: float = 0.5):
+    def __init__(self, alpha: float = 1.0):
         self.alpha = alpha
 
     def get_next_token_logits(self, logits_ctx, logits_prior):

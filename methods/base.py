@@ -1,14 +1,4 @@
-"""Base class for decoding methods.
-
-All methods receive logits from two forward passes:
-  - logits_ctx:   logits conditioned on context + question
-  - logits_prior: logits conditioned on question only (no context)
-
-And produce a next-token distribution or directly the token id.
-"""
-
 import torch
-import torch.nn.functional as F
 from abc import ABC, abstractmethod
 
 

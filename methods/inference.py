@@ -1,84 +1,33 @@
-"""
-Unified single-GPU inference for Greedy, COIECD, AdaCAD, CoCoA,
-SimpleInterp, and GRD methods.
-
-Reads the dual-process JSONL format (same as CAD/AdaCAD/CoCoA) and runs
-inference on a single GPU. Supports resume via append mode.
-
-Usage:
-    # Greedy baseline
-    python -m methods.inference --method greedy \
-        --model meta-llama/Meta-Llama-3-8B \
-        --input_path data/nq_swap.jsonl \
-        --output_path results/greedy/nq_swap.jsonl \
-        --max_new_tokens 32
-
-    # COIECD
-    python -m methods.inference --method coiecd \
-        --model meta-llama/Meta-Llama-3-8B \
-        --input_path data/nq_swap.jsonl \
-        --output_path results/coiecd/nq_swap.jsonl \
-        --max_new_tokens 32 --alpha 1.0
-
-    # Simple Interpolation (α=0.75)
-    python -m methods.inference --method simple_interp \
-        --model meta-llama/Meta-Llama-3-8B \
-        --input_path data/nq_swap.jsonl \
-        --output_path results/simple_interp/nq_swap.jsonl \
-        --max_new_tokens 32 --interp_alpha 0.75
-"""
+"""Run a decoding method over a file of paired prompts."""
 
 import argparse
 import json
 import os
-from collections import defaultdict
+from pathlib import Path
 
 import torch
-import torch.nn.functional as F
 from tqdm import tqdm
-from transformers import AutoModelForCausalLM, AutoTokenizer
+
+from . import METHODS
 
 
-# ---------------------------------------------------------------------------
-# Data loading
-# ---------------------------------------------------------------------------
-
-def load_dual_process_data(input_path):
-    """Load dual-process JSONL and group by input_index.
-
-    Returns list of dicts: [{0: row_ctx, 1: row_prior}, ...]
-    """
-    groups = defaultdict(dict)
-    with open(input_path, "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
+def load_pairs(path):
+    groups = {}
+    with open(path, encoding="utf-8") as stream:
+        for line_no, line in enumerate(stream, 1):
+            if not line.strip():
                 continue
             row = json.loads(line)
-            groups[row["input_index"]][row["assigned_process"]] = row
-    return [groups[k] for k in sorted(groups.keys())]
+            idx, branch = row["input_index"], row["assigned_process"]
+            pair = groups.setdefault(idx, {})
+            if branch not in (0, 1) or branch in pair or not row["context_string"].strip():
+                raise ValueError(f"{path}:{line_no}: invalid or duplicate branch for {idx}")
+            pair[branch] = row
+    for idx, pair in groups.items():
+        if len(pair) != 2:
+            raise ValueError(f"{path}: missing paired prompt for {idx}")
+        yield pair[0], pair[1]
 
-
-def load_done_indices(output_path):
-    """Read already-completed indices for resume support."""
-    done = set()
-    if os.path.exists(output_path):
-        with open(output_path, "r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if line:
-                    done.add(json.loads(line)["input_index"])
-    return done
-
-
-# ---------------------------------------------------------------------------
-# Tokenization helpers
-#
-# `context_string` is a model-agnostic plain-text prompt (see
-# benchmarks/prompt_templates.py). All models, including instruct/chat-tuned
-# checkpoints, are evaluated as raw causal-LM continuations for consistency
-# with the original CAD/AdaCAD protocol.
-# ---------------------------------------------------------------------------
 
 def build_batch_inputs(tokenizer, prompts, max_ctx_len, device):
     """Tokenize a batch of raw prompts."""
@@ -88,7 +37,7 @@ def build_batch_inputs(tokenizer, prompts, max_ctx_len, device):
         inputs = tokenizer(
             prompts, padding=True, return_tensors="pt",
             truncation=True, max_length=max_ctx_len,
-            add_special_tokens=True,
+            add_special_tokens=True, return_token_type_ids=False,
         ).to(device)
     finally:
         tokenizer.padding_side = orig_padding_side
@@ -100,7 +49,7 @@ def build_single_input(tokenizer, prompt, max_ctx_len, device):
     return tokenizer(
         prompt, return_tensors="pt",
         truncation=True, max_length=max_ctx_len,
-        add_special_tokens=True,
+        add_special_tokens=True, return_token_type_ids=False,
     ).to(device)
 
 
@@ -108,7 +57,7 @@ def get_eos_token_ids(model, tokenizer):
     """Collect all token ids that should terminate generation.
 
     Merges `model.generation_config.eos_token_id` (which may be an int or a
-    list, e.g. Gemma2.5-Instruct's `<|im_end|>` + `<|endoftext|>`) with
+    list, e.g. Qwen2.5-Instruct's `<|im_end|>` + `<|endoftext|>`) with
     `tokenizer.eos_token_id`.
     """
     ids = set()
@@ -164,10 +113,6 @@ def get_decode_model_inputs(input_ids, attention_mask, past_kv, cache_position):
     return inputs
 
 
-# ---------------------------------------------------------------------------
-# Greedy decoding (single forward, uses HF generate)
-# ---------------------------------------------------------------------------
-
 def greedy_generate(model, tokenizer, prompt, max_new_tokens, max_ctx_len):
     inputs = build_single_input(
         tokenizer, prompt, max_ctx_len, model.device,
@@ -182,483 +127,122 @@ def greedy_generate(model, tokenizer, prompt, max_new_tokens, max_ctx_len):
     return tokenizer.decode(generated, skip_special_tokens=True).strip()
 
 
-# ---------------------------------------------------------------------------
-# Greedy decoding without context (single forward, uses prior-only prompt)
-# ---------------------------------------------------------------------------
+@torch.inference_mode()
+def generate(model, tokenizer, method, ctx, prior, max_new_tokens=32, max_ctx_len=4064):
+    if method.name in {"greedy", "greedy_no_ctx"}:
+        prompt = ctx if method.name == "greedy" else prior
+        return greedy_generate(model, tokenizer, prompt, max_new_tokens, max_ctx_len)
 
-def greedy_no_ctx_generate(model, tokenizer, prior_prompt, max_new_tokens, max_ctx_len):
-    inputs = build_single_input(
-        tokenizer, prior_prompt, max_ctx_len, model.device,
-    )
-    with torch.no_grad():
-        out = model.generate(
-            **inputs,
-            max_new_tokens=max_new_tokens,
-            do_sample=False
-        )
-    generated = out[0][inputs.input_ids.shape[1]:]
+    batch = build_batch_inputs(tokenizer, [ctx, prior], max_ctx_len, model.device)
+    ids, mask = batch.input_ids, batch.attention_mask
+    cache = create_decode_cache(model, ids, max_new_tokens)
+    position = get_cache_position(ids, cache)
+    eos = get_eos_token_ids(model, tokenizer)
+    if method.name == "cocoa":
+        method.eos_lock_ids = sorted(eos)
+    generated = []
+    for _ in range(max_new_tokens):
+        out = model(**get_decode_model_inputs(ids, mask, cache, position))
+        cache = out.past_key_values
+        logits = out.logits[:, -1, :]
+        if method.name not in {"emd", "cocoa"}:
+            logits = logits - logits.logsumexp(dim=-1, keepdim=True)
+        scores = method.get_next_token_logits(logits[:1], logits[1:])
+        best, token = scores[0].max(dim=-1)
+        if not torch.isfinite(best):
+            raise ValueError(f"Invalid token scores for {method.name}")
+        token_id = token.item()
+        if token_id in eos:
+            break
+        generated.append(token_id)
+        ids = token.to(model.device).reshape(1, 1).expand(2, 1)
+        mask = torch.cat([mask, mask.new_ones((2, 1))], dim=1)
+        if position is not None:
+            position = position[-1:] + 1
     return tokenizer.decode(generated, skip_special_tokens=True).strip()
 
 
-# ---------------------------------------------------------------------------
-# COIECD decoding (token-by-token with entropy constraint)
-# ---------------------------------------------------------------------------
+def load_model(model_id, dtype="auto", device="auto"):
+    from transformers import AutoModelForCausalLM, AutoTokenizer
 
-def coiecd_generate(model, tokenizer, ctx_prompt, prior_prompt,
-                    max_new_tokens, max_ctx_len, alpha=1.0, threshold_ratio=4):
-    from methods.coiecd import COIECDDecoding
-    method = COIECDDecoding(alpha=alpha, threshold_ratio=threshold_ratio)
-
-    inputs = build_batch_inputs(
-        tokenizer, [ctx_prompt, prior_prompt], max_ctx_len, model.device,
+    if device == "auto":
+        device = "auto" if torch.cuda.is_available() else "cpu"
+    if dtype == "auto":
+        dtype = "float32" if device == "cpu" else "float16"
+    tokenizer = AutoTokenizer.from_pretrained(model_id)
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
+    kwargs = {"device_map": "auto"} if device == "auto" else {}
+    attention = "eager" if "gemma" in str(model_id).lower() else "sdpa"
+    model = AutoModelForCausalLM.from_pretrained(
+        model_id, torch_dtype=getattr(torch, dtype),
+        attn_implementation=os.environ.get("ATTN_IMPL", attention), **kwargs,
     )
-
-    input_ids = inputs.input_ids
-    attention_mask = inputs.attention_mask
-    past_kv = create_decode_cache(model, input_ids, max_new_tokens)
-    cache_position = get_cache_position(input_ids, past_kv)
-    generated_ids = []
-    eos_ids = get_eos_token_ids(model, tokenizer)
-
-    for _ in range(max_new_tokens):
-        with torch.no_grad():
-            out = model(**get_decode_model_inputs(
-                input_ids, attention_mask, past_kv, cache_position,
-            ))
-            past_kv = out.past_key_values
-
-        logits = out.logits[:, -1, :]
-        logits = logits - logits.logsumexp(dim=-1, keepdim=True)
-
-        merged = method.get_next_token_logits(logits[0:1], logits[1:2])
-        next_token = torch.argmax(merged, dim=-1)
-
-        if next_token.item() in eos_ids:
-            break
-        generated_ids.append(next_token.item())
-
-        n = input_ids.shape[0]
-        input_ids = next_token.unsqueeze(0).expand(n, -1)
-        attention_mask = torch.cat(
-            [attention_mask, torch.ones(n, 1, dtype=torch.long, device=model.device)],
-            dim=1,
-        )
-        if cache_position is not None:
-            cache_position = cache_position[-1:] + 1
-
-    tokenizer.padding_side = "right"
-    return tokenizer.decode(generated_ids, skip_special_tokens=True).strip()
-
-
-# ---------------------------------------------------------------------------
-# Simple Interpolation decoding (token-by-token, τ = α fixed)
-# ---------------------------------------------------------------------------
-
-def simple_interp_generate(model, tokenizer, ctx_prompt, prior_prompt,
-                           max_new_tokens, max_ctx_len, interp_alpha=0.75):
-    from methods.simple_interp import SimpleInterpDecoding
-    method = SimpleInterpDecoding(alpha=interp_alpha)
-
-    inputs = build_batch_inputs(
-        tokenizer, [ctx_prompt, prior_prompt], max_ctx_len, model.device,
-    )
-
-    input_ids = inputs.input_ids
-    attention_mask = inputs.attention_mask
-    past_kv = create_decode_cache(model, input_ids, max_new_tokens)
-    cache_position = get_cache_position(input_ids, past_kv)
-    generated_ids = []
-    eos_ids = get_eos_token_ids(model, tokenizer)
-
-    for _ in range(max_new_tokens):
-        with torch.no_grad():
-            out = model(**get_decode_model_inputs(
-                input_ids, attention_mask, past_kv, cache_position,
-            ))
-            past_kv = out.past_key_values
-
-        logits = out.logits[:, -1, :]
-        logits = logits - logits.logsumexp(dim=-1, keepdim=True)
-
-        merged = method.get_next_token_logits(logits[0:1], logits[1:2])
-        next_token = torch.argmax(merged, dim=-1)
-
-        if next_token.item() in eos_ids:
-            break
-        generated_ids.append(next_token.item())
-
-        n = input_ids.shape[0]
-        input_ids = next_token.unsqueeze(0).expand(n, -1)
-        attention_mask = torch.cat(
-            [attention_mask, torch.ones(n, 1, dtype=torch.long, device=model.device)],
-            dim=1,
-        )
-        if cache_position is not None:
-            cache_position = cache_position[-1:] + 1
-
-    tokenizer.padding_side = "right"
-    return tokenizer.decode(generated_ids, skip_special_tokens=True).strip()
-
-
-# ---------------------------------------------------------------------------
-# CAD decoding (token-by-token, α fixed)
-# ---------------------------------------------------------------------------
-
-def cad_generate(model, tokenizer, ctx_prompt, prior_prompt,
-                 max_new_tokens, max_ctx_len, alpha=1.0):
-    from methods.cad import CADDecoding
-    method = CADDecoding(alpha=alpha)
-
-    inputs = build_batch_inputs(
-        tokenizer, [ctx_prompt, prior_prompt], max_ctx_len, model.device,
-    )
-
-    input_ids = inputs.input_ids
-    attention_mask = inputs.attention_mask
-    past_kv = create_decode_cache(model, input_ids, max_new_tokens)
-    cache_position = get_cache_position(input_ids, past_kv)
-    generated_ids = []
-    eos_ids = get_eos_token_ids(model, tokenizer)
-
-    for _ in range(max_new_tokens):
-        with torch.no_grad():
-            out = model(**get_decode_model_inputs(
-                input_ids, attention_mask, past_kv, cache_position,
-            ))
-            past_kv = out.past_key_values
-
-        logits = out.logits[:, -1, :]
-        logits = logits - logits.logsumexp(dim=-1, keepdim=True)
-
-        merged = method.get_next_token_logits(logits[0:1], logits[1:2])
-        next_token = torch.argmax(merged, dim=-1)
-
-        if next_token.item() in eos_ids:
-            break
-        generated_ids.append(next_token.item())
-
-        n = input_ids.shape[0]
-        input_ids = next_token.unsqueeze(0).expand(n, -1)
-        attention_mask = torch.cat(
-            [attention_mask, torch.ones(n, 1, dtype=torch.long, device=model.device)],
-            dim=1,
-        )
-        if cache_position is not None:
-            cache_position = cache_position[-1:] + 1
-
-    tokenizer.padding_side = "right"
-    return tokenizer.decode(generated_ids, skip_special_tokens=True).strip()
-
-
-# ---------------------------------------------------------------------------
-# AdaCAD decoding (token-by-token, α_t = JSD, dual independent forward)
-# ---------------------------------------------------------------------------
-
-def adacad_generate(model, tokenizer, ctx_prompt, prior_prompt,
-                    max_new_tokens, max_ctx_len, warmup_beta=0.0):
-    from methods.adacad import AdaCADDecoding
-    method = AdaCADDecoding(warmup_beta=warmup_beta)
-
-    inputs = build_batch_inputs(
-        tokenizer, [ctx_prompt, prior_prompt], max_ctx_len, model.device,
-    )
-
-    input_ids = inputs.input_ids
-    attention_mask = inputs.attention_mask
-    past_kv = create_decode_cache(model, input_ids, max_new_tokens)
-    cache_position = get_cache_position(input_ids, past_kv)
-    generated_ids = []
-    eos_ids = get_eos_token_ids(model, tokenizer)
-
-    for _ in range(max_new_tokens):
-        with torch.no_grad():
-            out = model(**get_decode_model_inputs(
-                input_ids, attention_mask, past_kv, cache_position,
-            ))
-            past_kv = out.past_key_values
-
-        logits = out.logits[:, -1, :]
-        logits = logits - logits.logsumexp(dim=-1, keepdim=True)
-
-        merged = method.get_next_token_logits(logits[0:1], logits[1:2])
-        next_token = torch.argmax(merged, dim=-1)
-
-        if next_token.item() in eos_ids:
-            break
-        generated_ids.append(next_token.item())
-
-        n = input_ids.shape[0]
-        input_ids = next_token.unsqueeze(0).expand(n, -1)
-        attention_mask = torch.cat(
-            [attention_mask, torch.ones(n, 1, dtype=torch.long, device=model.device)],
-            dim=1,
-        )
-        if cache_position is not None:
-            cache_position = cache_position[-1:] + 1
-
-    tokenizer.padding_side = "right"
-    return tokenizer.decode(generated_ids, skip_special_tokens=True).strip()
-
-
-
-# ---------------------------------------------------------------------------
-# CoCoA decoding (token-by-token, simplified single-GPU)
-# ---------------------------------------------------------------------------
-
-def cocoa_generate(model, tokenizer, ctx_prompt, prior_prompt,
-                   max_new_tokens, max_ctx_len,
-                   global_alpha=0.5, gamma=1.0, lambda_pm=100.0):
-    from methods.cocoa import CoCoADecoding
-    method = CoCoADecoding(global_alpha=global_alpha, gamma=gamma, lambda_pm=lambda_pm)
-
-    inputs = build_batch_inputs(
-        tokenizer, [ctx_prompt, prior_prompt], max_ctx_len, model.device,
-    )
-
-    input_ids = inputs.input_ids
-    attention_mask = inputs.attention_mask
-    past_kv = create_decode_cache(model, input_ids, max_new_tokens)
-    cache_position = get_cache_position(input_ids, past_kv)
-    generated_ids = []
-    eos_ids = get_eos_token_ids(model, tokenizer)
-
-    for _ in range(max_new_tokens):
-        with torch.no_grad():
-            out = model(**get_decode_model_inputs(
-                input_ids, attention_mask, past_kv, cache_position,
-            ))
-            past_kv = out.past_key_values
-
-        logits = out.logits[:, -1, :]
-        logits = logits - logits.logsumexp(dim=-1, keepdim=True)
-
-        merged = method.get_next_token_logits(logits[0:1], logits[1:2])
-        next_token = torch.argmax(merged, dim=-1)
-
-        if next_token.item() in eos_ids:
-            break
-        generated_ids.append(next_token.item())
-
-        n = input_ids.shape[0]
-        input_ids = next_token.unsqueeze(0).expand(n, -1)
-        attention_mask = torch.cat(
-            [attention_mask, torch.ones(n, 1, dtype=torch.long, device=model.device)],
-            dim=1,
-        )
-        if cache_position is not None:
-            cache_position = cache_position[-1:] + 1
-
-    tokenizer.padding_side = "right"
-    return tokenizer.decode(generated_ids, skip_special_tokens=True).strip()
-
-
-# ---------------------------------------------------------------------------
-# GRD: zero-calibration first-conflict gate + tau* reversal strength
-# ---------------------------------------------------------------------------
-
-
-def grd_generate(model, tokenizer, ctx_prompt, prior_prompt,
-                 max_new_tokens, max_ctx_len, grd_lambda=0.75,
-                 grd_gate_mode="full"):
-    """Gated Reversal Decoding via methods.grd.GRDDecoding."""
-    from methods.grd import GRDDecoding
-
-    method = GRDDecoding(grd_lambda=grd_lambda, gate_mode=grd_gate_mode)
-    inputs = build_batch_inputs(
-        tokenizer, [ctx_prompt, prior_prompt], max_ctx_len, model.device,
-    )
-    input_ids = inputs.input_ids
-    attention_mask = inputs.attention_mask
-    past_kv = create_decode_cache(model, input_ids, max_new_tokens)
-    cache_position = get_cache_position(input_ids, past_kv)
-    generated_ids = []
-    eos_ids = get_eos_token_ids(model, tokenizer)
-
-    for _ in range(max_new_tokens):
-        with torch.no_grad():
-            out = model(**get_decode_model_inputs(
-                input_ids, attention_mask, past_kv, cache_position,
-            ))
-            past_kv = out.past_key_values
-
-        logits = out.logits[:, -1, :]
-        next_token_id = method.select_next_token(logits[0], logits[1])
-
-        if next_token_id in eos_ids:
-            break
-        generated_ids.append(next_token_id)
-
-        next_token = torch.tensor([next_token_id], dtype=torch.long, device=model.device)
-        n = input_ids.shape[0]
-        input_ids = next_token.unsqueeze(0).expand(n, -1)
-        attention_mask = torch.cat(
-            [attention_mask, torch.ones(n, 1, dtype=torch.long, device=model.device)],
-            dim=1,
-        )
-        if cache_position is not None:
-            cache_position = cache_position[-1:] + 1
-
-    tokenizer.padding_side = "right"
-    return tokenizer.decode(generated_ids, skip_special_tokens=True).strip()
-
-# ---------------------------------------------------------------------------
-# Main
-# ---------------------------------------------------------------------------
-
-DTYPE_MAP = {
-    "float16": torch.float16,
-    "float32": torch.float32,
-}
+    if device != "auto":
+        model.to(device)
+    return model.eval(), tokenizer
+
+
+def predict_file(model, tokenizer, method, source, output, max_ctx_len=4064,
+                 max_new_tokens=32, limit=0, overwrite=False):
+    output = Path(output)
+    if output.resolve() == Path(source).resolve():
+        raise ValueError("Input and output must be different files")
+    if output.exists() and not overwrite:
+        raise FileExistsError(f"{output} exists. Use --overwrite or a different output path.")
+    if min(max_ctx_len, max_new_tokens) < 1 or limit < 0:
+        raise ValueError("Lengths must be positive and limit nonnegative")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    from tempfile import NamedTemporaryFile
+    temp_file = NamedTemporaryFile(mode="w", encoding="utf-8", dir=output.parent,
+                                   suffix=".partial", delete=False)
+    temp = Path(temp_file.name)
+    kept = skipped = 0
+    try:
+        with temp_file as f:
+            for ctx, prior in tqdm(load_pairs(source), desc=f"{method.name}/{Path(source).stem}"):
+                prompts = [r["context_string"] for r in (ctx, prior)]
+                if any(len(tokenizer.encode(p, add_special_tokens=True)) > max_ctx_len for p in prompts):
+                    skipped += 1
+                    continue
+                pred = generate(model, tokenizer, method, *prompts, max_new_tokens, max_ctx_len)
+                row = {k: ctx[k] for k in ("input_index", "gold_answers", "benchmark", "task_type")}
+                row.update(prediction=pred, method=method.name)
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+                kept += 1
+                if limit and kept == limit:
+                    break
+        if not kept:
+            raise ValueError(f"No eligible prompts in {source}")
+        temp.replace(output)
+    finally:
+        temp.unlink(missing_ok=True)
+    print(f"{kept} predictions, {skipped} overlength pairs skipped")
+    return kept
+
+
+def add_options(parser):
+    parser.add_argument("--model", required=True, help="Hugging Face model ID or local directory")
+    parser.add_argument("--device", default="auto", help="auto, cpu, cuda:0, ...")
+    parser.add_argument("--dtype", choices=["auto", "float16", "bfloat16", "float32"], default="auto")
+    parser.add_argument("--max_new_tokens", type=int, default=32)
+    parser.add_argument("--limit", type=int, default=0, help="Eligible pairs per file (0 = all)")
+    parser.add_argument("--overwrite", action="store_true")
+    parser.add_argument("--seed", type=int, default=42)
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description="Single-GPU inference for greedy and contrastive decoding methods",
-    )
-    parser.add_argument("--method", type=str, required=True,
-                        choices=["greedy", "greedy_no_ctx",
-                                 "cad", "adacad", "cocoa",
-                                 "coiecd", "simple_interp",
-                                 "grd"])
-    parser.add_argument("--model", type=str, required=True,
-                        help="HuggingFace model id or local path")
-    parser.add_argument("--input_path", type=str, required=True)
-    parser.add_argument("--output_path", type=str, required=True)
-    parser.add_argument("--max_new_tokens", type=int, default=32)
-    parser.add_argument("--max_ctx_len", type=int, default=4064,
-                        help="Max input context length (truncation)")
-    parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--dtype", type=str, default="float16",
-                        choices=list(DTYPE_MAP.keys()))
-    # COIECD-specific
-    parser.add_argument("--alpha", type=float, default=1.0,
-                        help="COIECD / CAD alpha parameter")
-    parser.add_argument("--threshold_ratio", type=float, default=4,
-                        help="COIECD entropy threshold ratio")
-    # AdaCAD-specific
-    parser.add_argument("--warmup_beta", type=float, default=0.0,
-                        help="AdaCAD warmup beta (minimum alpha)")
-    # SimpleInterp-specific
-    parser.add_argument("--interp_alpha", type=float, default=0.75,
-                        help="SimpleInterp alpha (ctx weight, prior weight = 1-alpha)")
-    # CoCoA-specific (simplified)
-    parser.add_argument("--cocoa_global_alpha", type=float, default=0.5,
-                        help="CoCoA global mixing alpha")
-    parser.add_argument("--cocoa_lambda_pm", type=float, default=100.0,
-                        help="CoCoA z-score perturbation weight")
-    parser.add_argument("--cocoa_gamma", type=float, default=1.0,
-                        help="CoCoA gamma weight")
-    # GRD-specific
-    parser.add_argument("--grd_lambda", type=float, default=0.75,
-                        help="GRD commitment depth on prior-trusted conflict tokens; "
-                             "tau = (1-grd_lambda) * tau_star")
-    parser.add_argument("--grd_gate_mode", type=str, default="full",
-                        choices=["full", "conf_only", "ent_only"],
-                        help="GRD first-conflict gate signal selection")
+    parser = argparse.ArgumentParser(description=__doc__)
+    add_options(parser)
+    parser.add_argument("--input_path", required=True)
+    parser.add_argument("--output_path", required=True)
+    parser.add_argument("--method", choices=METHODS, default="emd")
+    parser.add_argument("--max_ctx_len", type=int, default=4064)
     args = parser.parse_args()
-
     torch.manual_seed(args.seed)
-    os.makedirs(os.path.dirname(args.output_path) or ".", exist_ok=True)
-
-    # Resume support
-    done = load_done_indices(args.output_path)
-
-    # Load model
-    print(f"Loading model: {args.model}")
-    tokenizer = AutoTokenizer.from_pretrained(args.model)
-    model = AutoModelForCausalLM.from_pretrained(
-        args.model,
-        torch_dtype=DTYPE_MAP[args.dtype],
-        device_map="auto",
-        low_cpu_mem_usage=True,
-        attn_implementation="sdpa",
-    )
-    model.eval()
-    if tokenizer.pad_token is None:
-        tokenizer.pad_token = tokenizer.eos_token
-
-    # Load data
-    print(f"Loading data: {args.input_path}")
-    samples = load_dual_process_data(args.input_path)
-    pending = [s for s in samples if s.get(0, s.get(1, {})).get("input_index") not in done]
-    print(f"Total: {len(samples)}, done: {len(done)}, pending: {len(pending)}")
-
-    with open(args.output_path, "a", encoding="utf-8") as fout:
-        for group in tqdm(pending, desc=f"{args.method}"):
-            ctx_row = group.get(0, {})
-            prior_row = group.get(1, {})
-            idx = ctx_row.get("input_index", prior_row.get("input_index"))
-
-            ctx_prompt = ctx_row.get("context_string", "")
-            prior_prompt = prior_row.get("context_string", "")
-
-            if args.method == "greedy":
-                prediction = greedy_generate(
-                    model, tokenizer, ctx_prompt,
-                    args.max_new_tokens, args.max_ctx_len,
-                )
-            elif args.method == "greedy_no_ctx":
-                prediction = greedy_no_ctx_generate(
-                    model, tokenizer, prior_prompt,
-                    args.max_new_tokens, args.max_ctx_len,
-                )
-            elif args.method == "cad":
-                prediction = cad_generate(
-                    model, tokenizer, ctx_prompt, prior_prompt,
-                    args.max_new_tokens, args.max_ctx_len,
-                    alpha=args.alpha,
-                )
-            elif args.method == "adacad":
-                prediction = adacad_generate(
-                    model, tokenizer, ctx_prompt, prior_prompt,
-                    args.max_new_tokens, args.max_ctx_len,
-                    warmup_beta=args.warmup_beta,
-                )
-            elif args.method == "cocoa":
-                prediction = cocoa_generate(
-                    model, tokenizer, ctx_prompt, prior_prompt,
-                    args.max_new_tokens, args.max_ctx_len,
-                    global_alpha=args.cocoa_global_alpha,
-                    gamma=args.cocoa_gamma,
-                    lambda_pm=args.cocoa_lambda_pm,
-                )
-            elif args.method == "coiecd":
-                prediction = coiecd_generate(
-                    model, tokenizer, ctx_prompt, prior_prompt,
-                    args.max_new_tokens, args.max_ctx_len,
-                    alpha=args.alpha, threshold_ratio=args.threshold_ratio,
-                )
-            elif args.method == "simple_interp":
-                prediction = simple_interp_generate(
-                    model, tokenizer, ctx_prompt, prior_prompt,
-                    args.max_new_tokens, args.max_ctx_len,
-                    interp_alpha=args.interp_alpha,
-                )
-            elif args.method == "grd":
-                prediction = grd_generate(
-                    model, tokenizer, ctx_prompt, prior_prompt,
-                    args.max_new_tokens, args.max_ctx_len,
-                    grd_lambda=args.grd_lambda,
-                    grd_gate_mode=args.grd_gate_mode,
-                )
-            else:
-                raise ValueError(f"Unsupported method: {args.method}")
-
-            result = {
-                "input_index": idx,
-                "benchmark": ctx_row.get("benchmark", ""),
-                "task_type": ctx_row.get("task_type", ""),
-                "gold_answers": ctx_row.get("gold_answers", ""),
-                "article": ctx_row.get("article", ctx_row.get("context", "")),
-                "prediction": prediction,
-                "method": args.method,
-                "grd_gate_mode": args.grd_gate_mode if args.method == "grd" else None,
-            }
-            fout.write(json.dumps(result, ensure_ascii=False) + "\n")
-            fout.flush()
-
-    total = len(done) + len(pending)
-    print(f"Done. {total} samples -> {args.output_path}")
+    model, tokenizer = load_model(args.model, args.dtype, args.device)
+    predict_file(model, tokenizer, METHODS[args.method](), args.input_path, args.output_path,
+                 args.max_ctx_len, args.max_new_tokens, args.limit, args.overwrite)
 
 
 if __name__ == "__main__":

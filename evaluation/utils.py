@@ -1,4 +1,4 @@
-"""Shared utilities for evaluation: answer normalization, data loading, etc."""
+"""Shared utilities for QA evaluation: answer normalization and data loading."""
 
 import json
 import re
@@ -29,19 +29,9 @@ def normalize_answer(s: str, remove_punctuation: bool = True) -> str:
     return white_space_fix(remove_articles(text))
 
 
-def normalize_answer_keep_punc(s: str) -> str:
-    """Normalize answers like EM, but keep punctuation."""
-    return normalize_answer(s, remove_punctuation=False)
-
-
 def exact_match(prediction: str, ground_truth: str) -> bool:
     """Strict exact match after normalization."""
     return normalize_answer(prediction) == normalize_answer(ground_truth)
-
-
-def exact_match_keep_punc(prediction: str, ground_truth: str) -> bool:
-    """Exact match after normalization without punctuation removal."""
-    return normalize_answer_keep_punc(prediction) == normalize_answer_keep_punc(ground_truth)
 
 
 def substring_match(ground_truth: str, prediction: str) -> bool:
@@ -88,12 +78,11 @@ def load_gold_data(gold_path: str, format_type: str = "auto") -> list:
     return raw
 
 
-def load_pred_data(pred_path: str, format_type: str = "auto", task_type: str = "qa") -> dict:
+def load_pred_data(pred_path: str, format_type: str = "auto") -> dict:
     """Load prediction data, returning a dict keyed by input_index.
 
-    Supports two formats:
-      - CoCoA/AdaCAD output: {"input_index": ..., "string": [...]}
-      - COIECD output:       {"id": ..., "coiecd_answer": ...}
+    Prediction rows must contain a ``prediction`` field. Only the first line of
+    model output is treated as the QA answer.
     """
     path = Path(pred_path)
     index2pred = {}
@@ -105,7 +94,7 @@ def load_pred_data(pred_path: str, format_type: str = "auto", task_type: str = "
         data = json.loads(content)
         for item in data:
             idx = item.get("id", item.get("input_index"))
-            pred = _extract_prediction(item, task_type=task_type)
+            pred = _extract_prediction(item)
             index2pred[idx] = pred
     else:
         for line in content.split("\n"):
@@ -114,33 +103,18 @@ def load_pred_data(pred_path: str, format_type: str = "auto", task_type: str = "
                 continue
             item = json.loads(line)
             idx = item.get("input_index", item.get("id"))
-            pred = _extract_prediction(item, task_type=task_type)
+            pred = _extract_prediction(item)
             index2pred[idx] = pred
 
     return index2pred
 
 
-def _extract_prediction(item: dict, task_type: str = "qa") -> str:
-    """Extract the prediction string from various output formats.
+def _extract_prediction(item: dict) -> str:
+    """Extract the prediction string.
 
-    For QA tasks, only the first line of model output is the actual answer;
-    subsequent lines are explanations/notes that should be ignored during eval.
-    For non-QA tasks, keep the full output.
+    Use the first nonempty line, including when the model emits CR line breaks.
     """
-    raw = ""
-    if "coiecd_answer" in item:
-        raw = item["coiecd_answer"]
-    elif "string" in item:
-        strings = item["string"]
-        if isinstance(strings, list):
-            raw = strings[0]
-        else:
-            raw = str(strings)
-    elif "prediction" in item:
-        raw = item["prediction"]
-    elif "pred" in item:
-        raw = item["pred"]
-
-    if task_type == "qa":
-        return raw.strip().split("\n")[0].strip()
-    return raw.strip()
+    if "prediction" not in item:
+        raise KeyError("Prediction row is missing required field: prediction")
+    raw = item["prediction"].strip()
+    return raw.splitlines()[0].strip() if raw else ""

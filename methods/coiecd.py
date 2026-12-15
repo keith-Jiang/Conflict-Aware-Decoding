@@ -1,12 +1,7 @@
-"""COIECD — Conflict-of-Interest Entropy Constrained Decoding.
+"""COIECD uses token-specific exponents alpha and 1 + alpha.
 
-Piecewise branch-level: uses entropy-based conflict detection to decide
-whether to interpolate (conflict branch, τ=α) or extrapolate (non-conflict
-branch, τ=1+α) on a per-token basis.
-
-In the unified power-family:
-  - Conflict tokens:     τ = α ∈ (0,1)   — interpolation regime
-  - Non-conflict tokens: τ = 1+α > 1     — extrapolation regime
+With alpha = 1, tokens use either the context endpoint or extrapolation.
+The threshold ratio is the reciprocal of the paper's lambda.
 """
 
 import torch
@@ -63,10 +58,3 @@ class COIECDDecoding(DecodingMethod):
         merged = (constraint * logits_cond + inv_constraint * logits_uncond
                   + logits_diff * alpha_list)
         return merged
-
-    def get_tau(self, logits_ctx, logits_prior):
-        typical_mask, _ = self._cal_constraint_bounds(logits_ctx, logits_prior)
-        conflict_ratio = typical_mask.float().mean().item()
-        if conflict_ratio > 0.5:
-            return self.alpha
-        return 1 + self.alpha
