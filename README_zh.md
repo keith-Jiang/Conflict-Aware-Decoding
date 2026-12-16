@@ -34,8 +34,10 @@
 
 - **2026.6.9** — 我们在 arXiv 发布了[论文首版](https://arxiv.org/abs/2606.10298v1)，提出 Adaptive Regime Routing（ARR）。
 - **2026.12.2** — 论文被 AAAI 2027 主会录用！会议版提出了 [Gated Reversal Decoding（GRD）](methods/grd.py)。
-- **2026.12.15** — 我们发布了 [arXiv v2](https://arxiv.org/abs/2606.10298)。在同一幂乘族分析框架下，我们进一步提出 [Entropy-Weighted Mixture Decoding（EMD）](methods/emd.py)，将六个模型在 TriState-Bench 上的平均 CR EM 从 GRD 的 **49.19** 提高到 **51.61**，提升 **2.42** 个百分点。
-
+- **2026.12.15** — 我们发布了 [arXiv v2](https://arxiv.org/abs/2606.10298)，并提出[熵加权混合解码（EMD）](methods/emd.py)。在保留原有幂乘族理论分析框架的基础上，我们进一步优化了解码方法。相比 GRD，EMD 在六个模型上、三类评测基准中的平均表现均有所提升。
+  - **Standard QA**： 40.26 → **40.76** EM（+0.50）
+  - **TriState-Bench**： 49.19 → **51.61** CR EM（+2.42）
+  - **ClashEval**： 30.83 → **32.05** EM（+1.22）
 <a id="概览"></a>
 
 ## 🔎 概览
