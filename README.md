@@ -15,6 +15,7 @@
 <sup>1</sup> Peking University &nbsp; | &nbsp; <sup>2</sup> Alibaba Group &nbsp; | &nbsp; <sup>3</sup> The University of Hong Kong &nbsp; | &nbsp; <sup>†</sup> Corresponding author
 
 <p align="center">
+  <a href="#news">News</a> •
   <a href="#installation">Installation</a> •
   <a href="#quick-start">Quick Start</a> •
   <a href="#dataset">Dataset</a> •
@@ -26,6 +27,14 @@
 </p>
 
 ---
+
+<a id="news"></a>
+
+## 📢 News
+
+- **2026.6.9** — We released the [first version of our paper](https://arxiv.org/abs/2606.10298v1) on arXiv.
+- **2026.12.2** — Our paper was accepted to the AAAI 2027 Main Track! The conference version introduces [Gated Reversal Decoding (GRD)](methods/grd.py).
+- **2026.12.15** — We released [arXiv v2](https://arxiv.org/abs/2606.10298) with [Entropy-Weighted Mixture Decoding (EMD)](methods/emd.py). Building on the same power-family analysis, EMD raises mean CR EM across six models on TriState-Bench from **49.19** with GRD to **51.61**, a gain of **2.42** points.
 
 <a id="overview"></a>
 
@@ -41,7 +50,7 @@ When a passage conflicts with what a language model already knows, which answer 
 
 ### 📊 Results
 
-EMD on TriState-Bench, from Tables 3 and 9 of the manuscript. Exact match (EM) is shown in percent. CR averages correction and resistance. Agreement is a separate control.
+EMD on TriState-Bench, from Tables 3 and 9 of the arXiv revision. Exact match (EM) is shown in percent. CR averages correction and resistance. Agreement is a separate control.
 
 | Model | Correction EM | Resistance EM | Agreement EM | CR EM |
 |:--|--:|--:|--:|--:|
@@ -109,6 +118,7 @@ The repository includes the paired prompts used for evaluation. Each question ha
 | COIECD | `coiecd` | [α = 1, threshold ratio = 4](methods/coiecd.py) |
 | CoCoA | `cocoa` | [Contextual adjustment](methods/cocoa.py) |
 | SimpleInterp | `simple_interp` | [τ = 0.75](methods/simple_interp.py) |
+| **GRD** | `grd` | [Gated reversal, λ = 0.75](methods/grd.py) |
 | **EMD** | `emd` | [Entropy-weighted probability mixture](methods/emd.py) |
 
 The single-device CoCoA implementation follows the generation loop in OptCAD, including the EOS mask for all 32 steps. EMD computes the entropy and the probability mixture in FP32.
@@ -120,7 +130,7 @@ The single-device CoCoA implementation follows the generation loop in OptCAD, in
 Reuse the model and split from Quick Start. Each command loads the model once for all selected methods.
 
 ```bash
-ALL_METHODS="greedy_no_ctx greedy cad adacad coiecd cocoa simple_interp emd"
+ALL_METHODS="greedy_no_ctx greedy cad adacad coiecd cocoa simple_interp grd emd"
 METHODS="$ALL_METHODS" bash scripts/inference_tristate_self.sh
 METHODS="$ALL_METHODS" bash scripts/inference_sqa_self.sh
 METHODS="$ALL_METHODS" bash scripts/inference_clasheval_self.sh
@@ -138,7 +148,7 @@ Files appear under `outputs/<suite>/<model>/<method>/`. Scores in `metrics.json`
 
 ### 🖥️ Inference scripts
 
-Reuse `MODEL` and `SPLIT` from Quick Start. The single-GPU scripts run EMD by default and accept any baseline via `--methods`. The two-GPU scripts run CAD, AdaCAD and CoCoA in FP16 with one input per GPU. They save results separately under `outputs/origin/<suite>/<model>/<method>/`.
+Reuse `MODEL` and `SPLIT` from Quick Start. The single-GPU scripts run EMD by default and accept GRD and all baselines via `--methods`. The two-GPU scripts run CAD, AdaCAD and CoCoA in FP16 with one input per GPU. They save results separately under `outputs/origin/<suite>/<model>/<method>/`.
 
 | Suite | Single GPU | Two GPUs |
 | --- | --- | --- |
@@ -147,7 +157,7 @@ Reuse `MODEL` and `SPLIT` from Quick Start. The single-GPU scripts run EMD by de
 | ClashEval | [inference_clasheval_self.sh](scripts/inference_clasheval_self.sh) | [inference_clasheval_origin.sh](scripts/inference_clasheval_origin.sh) |
 
 ```bash
-GPU=0 bash scripts/inference_tristate_self.sh
+GPU=0 bash scripts/inference_tristate_self.sh --methods grd emd
 DEVICE=0,1 bash scripts/inference_tristate_origin.sh
 ```
 
@@ -169,7 +179,7 @@ Inference reads the original data and skips a pair if either prompt is too long.
 
 ## 🗂️ Project Structure
 
-- [methods](methods) contains EMD, seven baselines and the shared generation loop.
+- [methods](methods) contains GRD, EMD, seven baselines and the shared generation loop.
 - [evaluation](evaluation) implements normalization, exact match and token F1.
 - [scripts](scripts) contains six inference scripts and three evaluation scripts.
 

@@ -8,9 +8,10 @@ from .adacad import AdaCADDecoding
 from .coiecd import COIECDDecoding
 from .cocoa import CoCoADecoding
 from .simple_interp import SimpleInterpDecoding
+from .grd import GRDDecoding
 from .emd import EMDDecoding
 
 METHODS = {cls.name: cls for cls in (
     GreedyNoCtxDecoding, GreedyDecoding, CADDecoding, AdaCADDecoding,
-    COIECDDecoding, CoCoADecoding, SimpleInterpDecoding, EMDDecoding,
+    COIECDDecoding, CoCoADecoding, SimpleInterpDecoding, GRDDecoding, EMDDecoding,
 )}

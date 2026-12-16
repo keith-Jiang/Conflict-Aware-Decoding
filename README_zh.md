@@ -15,6 +15,7 @@
 <sup>1</sup> Peking University &nbsp; | &nbsp; <sup>2</sup> Alibaba Group &nbsp; | &nbsp; <sup>3</sup> The University of Hong Kong &nbsp; | &nbsp; <sup>†</sup> Corresponding author
 
 <p align="center">
+  <a href="#最新动态">最新动态</a> •
   <a href="#安装">安装</a> •
   <a href="#快速开始">快速开始</a> •
   <a href="#数据集">数据集</a> •
@@ -26,6 +27,14 @@
 </p>
 
 ---
+
+<a id="最新动态"></a>
+
+## 📢 最新动态
+
+- **2026.6.9** — 我们在 arXiv 发布了[论文首版](https://arxiv.org/abs/2606.10298v1)，提出 Adaptive Regime Routing（ARR）。
+- **2026.12.2** — 论文被 AAAI 2027 主会录用！会议版提出了 [Gated Reversal Decoding（GRD）](methods/grd.py)。
+- **2026.12.15** — 我们发布了 [arXiv v2](https://arxiv.org/abs/2606.10298)。在同一幂乘族分析框架下，我们进一步提出 [Entropy-Weighted Mixture Decoding（EMD）](methods/emd.py)，将六个模型在 TriState-Bench 上的平均 CR EM 从 GRD 的 **49.19** 提高到 **51.61**，提升 **2.42** 个百分点。
 
 <a id="概览"></a>
 
@@ -41,7 +50,7 @@
 
 ### 📊 主要结果
 
-下表为论文表 3 和表 9 中 EMD 在 TriState-Bench 上的结果。EM 以百分数表示，CR 取纠错和抵抗两项的平均值，一致性作为单独的对照项。
+下表为 arXiv 修订版表 3 和表 9 中 EMD 在 TriState-Bench 上的结果。EM 以百分数表示，CR 取纠错和抵抗两项的平均值，一致性作为单独的对照项。
 
 | Model | Correction EM | Resistance EM | Agreement EM | CR EM |
 |:--|--:|--:|--:|--:|
@@ -109,6 +118,7 @@ bash scripts/inference_tristate_self.sh --limit 3 --output outputs/demo
 | COIECD | `coiecd` | [α = 1, threshold ratio = 4](methods/coiecd.py) |
 | CoCoA | `cocoa` | [Contextual adjustment](methods/cocoa.py) |
 | SimpleInterp | `simple_interp` | [τ = 0.75](methods/simple_interp.py) |
+| **GRD** | `grd` | [Gated reversal, λ = 0.75](methods/grd.py) |
 | **EMD** | `emd` | [Entropy-weighted probability mixture](methods/emd.py) |
 
 CoCoA 沿用 OptCAD 单卡实现，在整个生成过程中屏蔽结束符。EMD 使用 FP32 计算熵和混合分布。
@@ -120,7 +130,7 @@ CoCoA 沿用 OptCAD 单卡实现，在整个生成过程中屏蔽结束符。EMD
 沿用快速开始中的模型与数据目录。每条命令只加载一次模型，依次运行所选方法。
 
 ```bash
-ALL_METHODS="greedy_no_ctx greedy cad adacad coiecd cocoa simple_interp emd"
+ALL_METHODS="greedy_no_ctx greedy cad adacad coiecd cocoa simple_interp grd emd"
 METHODS="$ALL_METHODS" bash scripts/inference_tristate_self.sh
 METHODS="$ALL_METHODS" bash scripts/inference_sqa_self.sh
 METHODS="$ALL_METHODS" bash scripts/inference_clasheval_self.sh
@@ -138,7 +148,7 @@ METHODS="$ALL_METHODS" bash scripts/inference_clasheval_self.sh
 
 ### 🖥️ 推理脚本
 
-沿用快速开始中的 `MODEL` 和 `SPLIT`。单卡脚本默认运行 EMD，可用 `--methods` 选择任意基线。双卡脚本默认依次运行 CAD、AdaCAD 和 CoCoA，使用 FP16，每张卡负责一路输入。双卡结果单独保存在 `outputs/origin/<suite>/<model>/<method>/`。
+沿用快速开始中的 `MODEL` 和 `SPLIT`。单卡脚本默认运行 EMD，可用 `--methods` 选择 GRD 或任意基线。双卡脚本默认依次运行 CAD、AdaCAD 和 CoCoA，使用 FP16，每张卡负责一路输入。双卡结果单独保存在 `outputs/origin/<suite>/<model>/<method>/`。
 
 | 任务 | 单卡 | 双卡 |
 | --- | --- | --- |
@@ -147,7 +157,7 @@ METHODS="$ALL_METHODS" bash scripts/inference_clasheval_self.sh
 | ClashEval | [inference_clasheval_self.sh](scripts/inference_clasheval_self.sh) | [inference_clasheval_origin.sh](scripts/inference_clasheval_origin.sh) |
 
 ```bash
-GPU=0 bash scripts/inference_tristate_self.sh
+GPU=0 bash scripts/inference_tristate_self.sh --methods grd emd
 DEVICE=0,1 bash scripts/inference_tristate_origin.sh
 ```
 
@@ -169,7 +179,7 @@ bash scripts/eval_clasheval.sh outputs/clasheval/Meta-Llama-3-8B/emd
 
 ## 🗂️ 项目结构
 
-- [methods](methods) 包含 EMD、七个基线及共用的生成逻辑。
+- [methods](methods) 包含 GRD、EMD、七个基线及共用的生成逻辑。
 - [evaluation](evaluation) 实现答案归一化、精确匹配和词元级 F1。
 - [scripts](scripts) 提供六个推理脚本和三个独立评估脚本。
 

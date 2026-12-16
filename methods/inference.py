@@ -129,6 +129,8 @@ def greedy_generate(model, tokenizer, prompt, max_new_tokens, max_ctx_len):
 
 @torch.inference_mode()
 def generate(model, tokenizer, method, ctx, prior, max_new_tokens=32, max_ctx_len=4064):
+    if method.name == "grd":
+        method.reset()
     if method.name in {"greedy", "greedy_no_ctx"}:
         prompt = ctx if method.name == "greedy" else prior
         return greedy_generate(model, tokenizer, prompt, max_new_tokens, max_ctx_len)
@@ -145,7 +147,7 @@ def generate(model, tokenizer, method, ctx, prior, max_new_tokens=32, max_ctx_le
         out = model(**get_decode_model_inputs(ids, mask, cache, position))
         cache = out.past_key_values
         logits = out.logits[:, -1, :]
-        if method.name not in {"emd", "cocoa"}:
+        if method.name not in {"emd", "grd", "cocoa"}:
             logits = logits - logits.logsumexp(dim=-1, keepdim=True)
         scores = method.get_next_token_logits(logits[:1], logits[1:])
         best, token = scores[0].max(dim=-1)
