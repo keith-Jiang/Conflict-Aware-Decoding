@@ -46,7 +46,7 @@
 
 **熵加权混合解码（EMD）** 用同一模型分别计算有上下文和无上下文时的预测分布。每一步给熵较低的一方更高权重，从混合分布中选出概率最高的词元，无需额外训练。
 
-<p align="center"><img src="./assets/overview.png" width="570" alt="The correction and resistance trade-off as context weight increases"></p>
+<p align="center"><img src="./assets/overview.png" width="100%" alt="在两道 TriState-Bench 样例中，提高上下文权重让模型改对一题、改错另一题。EMD 两题都答对。"></p>
 
 <a id="主要结果"></a>
 

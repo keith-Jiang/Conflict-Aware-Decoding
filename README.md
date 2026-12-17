@@ -47,7 +47,7 @@ When a passage conflicts with what a language model already knows, which answer 
 
 **Entropy-Weighted Mixture Decoding (EMD)** runs the same model with and without the passage. At each step, it gives more weight to the next-token distribution with lower entropy and selects the most probable token in the mixture. It requires no training.
 
-<p align="center"><img src="./assets/overview.png" width="570" alt="The correction and resistance trade-off as context weight increases"></p>
+<p align="center"><img src="./assets/overview.png" width="100%" alt="In two TriState-Bench examples, increasing the context weight corrects one answer but overturns the other. EMD answers both correctly."></p>
 
 <a id="results"></a>
 
