@@ -33,7 +33,7 @@
 ## 📢 News
 
 - **2026.6.9** — We released the [first version of our paper](https://arxiv.org/abs/2606.10298v1) on arXiv.
-- **2026.12.2** — Our paper was accepted to the AAAI 2027 Main Track! The conference version introduces [Gated Reversal Decoding (GRD)](methods/grd.py).
+- **2026.12.2** — Our paper was accepted to the AAAI 2027 Main Technical Track! The conference version introduces [Gated Reversal Decoding (GRD)](methods/grd.py).
 - **2026.12.15** — We released [arXiv v2](https://arxiv.org/abs/2606.10298) with [Entropy-Weighted Mixture Decoding (EMD)](methods/emd.py). Building on the same power-family analysis, EMD improves over GRD across all three benchmark categories, averaged over six models.
   - **Standard QA**: 40.26 → **40.76** EM (+0.50)
   - **TriState-Bench**: 49.19 → **51.61** CR EM (+2.42)
